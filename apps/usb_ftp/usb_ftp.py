@@ -185,7 +185,7 @@ def main():
 
     auth = DummyAuthorizer()
     auth.add_user(user, password, MEDIA if os.path.isdir(MEDIA) else '/var/tmp',
-                  perm='elradfmwMT' if write else 'elr')
+                  perm='elradfmwM' if write else 'elr')
     handler = FTPHandler
     handler.authorizer = auth
     handler.banner = 'usb_ftp ready'
