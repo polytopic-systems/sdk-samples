@@ -25,10 +25,6 @@ get_tsadvertise_tags() {
     tsadvertise_tags="$(cppython ./get_tskey.py tstags)"
 }
 
-get_tsexitnode() {
-    tsexitnode="$(cppython ./get_tskey.py tsexitnode)"
-}
-
 get_tshostname() {
     tshostname="$(cppython ./get_tskey.py tshostname)"
 }
@@ -67,7 +63,6 @@ tsroutes=""
 tsadvertise_tags=""
 tshostname=""
 tsserver=""
-tsexitnode="true"
 tsarch="arm64"
 tshostname="$(cppython ./get_tskey.py hostname)"
 
@@ -76,7 +71,6 @@ get_tsroutes
 get_tsadvertise_tags
 get_tshostname
 get_tsserver
-get_tsexitnode
 get_tsarch
 download
 
@@ -108,8 +102,6 @@ check_tskey_change() {
     get_tshostname
     prev_tsserver=$tsserver
     get_tsserver
-    prev_tsexitnode=$tsexitnode
-    get_tsexitnode
 
     if [ $tskey_ec -ne 0 ] || [ -z "$tskey" ]; then
         logerr "Couldn't get tskey. Exiting..."
@@ -140,22 +132,16 @@ check_tskey_change() {
         logerr "tsserver has changed. Exiting..."
         exit_safely
     fi
-
-    if [ "$tsexitnode" != "$prev_tsexitnode" ]; then
-        logerr "tsexitnode has changed. Exiting..."
-        exit_safely
-    fi
 }
 
 trap exit_safely SIGINT SIGTERM EXIT
 
 HOME=$(pwd) ./${tsdbinary} --socket=./tailscaled.sock --tun=userspace-networking --socks5-server=localhost:1055 2>&1 | logerr &
 sleep 2
-tsup_cmd="HOME=$(pwd) ./${tsbinary} --socket ./tailscaled.sock up --reset --hostname=\"$tshostname\" --auth-key=\"$tskey\""
+tsup_cmd="HOME=$(pwd) ./${tsbinary} --socket ./tailscaled.sock up --reset --advertise-exit-node --hostname=\"$tshostname\" --auth-key=\"$tskey\""
 [ -n "$tsroutes" ] && tsup_cmd="$tsup_cmd --advertise-routes=\"$tsroutes\""
 [ -n "$tsadvertise_tags" ] && tsup_cmd="$tsup_cmd --advertise-tags=\"$tsadvertise_tags\""
 [ -n "$tsserver" ] && tsup_cmd="$tsup_cmd --login-server=\"$tsserver\""
-[ "$tsexitnode" = "true" ] && tsup_cmd="$tsup_cmd --advertise-exit-node"
 eval $tsup_cmd 2>&1 | logerr
 
 tsretcode=$?

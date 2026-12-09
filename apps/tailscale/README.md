@@ -6,10 +6,10 @@ ALL
 ## Application Purpose
 [Tailscale](https://tailscale.com) is a mesh VPN that makes it easy to connect your devices, wherever they are. This application provides a way to proxy traffic from the LAN to the Tailscale network.
 
-This copy (polytopic-systems/sdk-samples) adds exit node support: the router offers itself as a Tailscale exit
-node, so a device on the tailnet can send all its internet traffic out through the router's WAN. Turn it off with
-appdata `tsexitnode` = `false`. The exit node still has to be approved in the Tailscale admin console (machine →
-Edit route settings → Use as exit node), unless an `autoApprovers` rule in the tailnet policy approves it.
+This copy (polytopic-systems/sdk-samples) also makes the router a Tailscale exit node (`--advertise-exit-node`),
+so a device on the tailnet can send all its internet traffic out through the router's WAN. Approve it in the
+Tailscale admin console (machine → Edit route settings → Use as exit node), unless an `autoApprovers` rule in the
+tailnet policy approves it.
 
 ## Notes
 Tailscale can function as a fully L3 routed VPN, but as a Cradlepoint app, it can only run as a proxy. In other words. This app uses the `userspace-networking`. It also exposes a SOCKS5 proxy on port 1055, which can be used to proxy traffic directed to it to another device on the tailscale network.  Also incoming traffic from tailscale to the LAN is possible. This sdk app automatically adds the lan networks as routes to the tailscale network.
@@ -43,7 +43,6 @@ For example:
 | tshostname | myhostname | use this hostname instead of the router's system id
 | tstags | example | request these tags to use for this device
 | tsserver | https://headscale.example.com | Enable use of self-hosted login server such as [Headscale](https://headscale.net/)
-| tsexitnode | false | Advertise the router as an exit node (default true). Changing it restarts tailscale
 
 ## Overlapping subnets
 You can use tailscales 4via6 feature if you would like to get to devices behind a Cradlepoint routers that might share the same subnet.  First come up with a site id you would like to use (0-65535). Then from a computer with tailscale installed execute: `tailscale debug via [site-id] [subnet]`. For example: `tailscale debug via 1 172.16.0.0/12` should generate a 4via6 subnet of `fd7a:115c:a1e0:b1a:0:1:ac10:0/108`. Add this as a tsroute above and you can access the network via ipv6 or by the domain name following the format `Q-R-S-T-via-X` where Q-R-S-T is the ipv4 address and X is the site id, e.g.: `172-16-0-1-via-1`.
