@@ -3,7 +3,7 @@ import tarfile
 import os
 import shutil
 
-TSVERSION = "1.96.4"
+TSVERSION = "1.106.4"
 
 def download(url, target_folder):
     try:

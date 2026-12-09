@@ -39,7 +39,7 @@ For example:
 | Name | Value | Notes |
 | ---- | ----- | ----- |
 | tsroutes | 172.16.0.0/12 | Manually add a tailscale routes, comma separated
-| tsversion | 1.60.1 | Use this version of tailscale explicitly
+| tsversion | 1.106.4 | Use this version of tailscale explicitly
 | tshostname | myhostname | use this hostname instead of the router's system id
 | tstags | example | request these tags to use for this device
 | tsserver | https://headscale.example.com | Enable use of self-hosted login server such as [Headscale](https://headscale.net/)
