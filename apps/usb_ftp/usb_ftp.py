@@ -167,8 +167,36 @@ def describe_media():
         log('cannot list %s: %s' % (MEDIA, e))
 
 
+def media_mounted():
+    """True only when a drive is mounted exactly at MEDIA (never serve the router's own folders)."""
+    try:
+        with open('/proc/mounts') as m:
+            return any(line.split()[1] == MEDIA for line in m if len(line.split()) > 1)
+    except OSError:
+        return False
+
+
+def wait_for_media():
+    warned = False
+    while not media_mounted():
+        if not warned:
+            log('no USB drive mounted at %s; FTP stays off until one is plugged in' % MEDIA)
+            warned = True
+        time.sleep(15)
+
+
+def watch_media(stop):
+    """Shut the server down if the drive goes away; the router restarts the app (restart = true)."""
+    while True:
+        time.sleep(10)
+        if not media_mounted():
+            log('USB drive removed; stopping FTP')
+            stop()
+
+
 def main():
     password = wait_for_settings()
+    wait_for_media()
     user = cs.appdata('ftp_user') or 'usb'
     write = str(cs.appdata('ftp_write') or '') == '1'
     port = int(cs.appdata('ftp_port') or 2121)
@@ -184,7 +212,7 @@ def main():
     from pyftpdlib.servers import FTPServer
 
     auth = DummyAuthorizer()
-    auth.add_user(user, password, MEDIA if os.path.isdir(MEDIA) else '/var/tmp',
+    auth.add_user(user, password, MEDIA,
                   perm='elradfmwM' if write else 'elr')
     # The router never unmounts the drive, and Linux keeps new writes in memory for a while: a drive
     # pulled soon after an upload showed the file as 0 bytes on Windows. Flush to the drive right
@@ -240,7 +268,15 @@ def main():
         server.close_all()
         sys.exit(0)
 
+    def drive_gone():
+        os.sync()
+        if ts.sock:
+            for p in [port] + passive:
+                ts.unserve(p)
+        os._exit(0)  # from a thread: end the whole app; the router starts it again and it waits
+
     signal.signal(signal.SIGTERM, stop)
+    threading.Thread(target=watch_media, args=(drive_gone,), daemon=True).start()
     log('serving %s as user %s (%s) on 127.0.0.1:%d, passive %d-%d' % (
         MEDIA, user, 'read-write' if write else 'read-only', port, passive[0], passive[-1]))
     server.serve_forever()
