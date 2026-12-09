@@ -186,7 +186,39 @@ def main():
     auth = DummyAuthorizer()
     auth.add_user(user, password, MEDIA if os.path.isdir(MEDIA) else '/var/tmp',
                   perm='elradfmwM' if write else 'elr')
-    handler = FTPHandler
+    # The router never unmounts the drive, and Linux keeps new writes in memory for a while: a drive
+    # pulled soon after an upload showed the file as 0 bytes on Windows. Flush to the drive right
+    # after each upload, and every few seconds after any other change (delete, rename, mkdir).
+    dirty = threading.Event()
+
+    def flush_loop():
+        while True:
+            dirty.wait()
+            time.sleep(2)
+            dirty.clear()
+            os.sync()
+
+    os.sync()  # anything an older version left unwritten
+    if write:
+        threading.Thread(target=flush_loop, daemon=True).start()
+
+    class Handler(FTPHandler):
+        def on_file_received(self, file):
+            os.sync()
+            log('received %s (%d bytes), written to the drive' % (
+                os.path.relpath(file, MEDIA), os.path.getsize(file)))
+
+        def on_incomplete_file_received(self, file):
+            os.sync()
+            log('incomplete upload kept: %s' % os.path.relpath(file, MEDIA))
+
+        def process_command(self, cmd, *args, **kwargs):
+            r = FTPHandler.process_command(self, cmd, *args, **kwargs)
+            if cmd in ('DELE', 'RNTO', 'MKD', 'RMD', 'SITE CHMOD', 'MFMT'):
+                dirty.set()
+            return r
+
+    handler = Handler
     handler.authorizer = auth
     handler.banner = 'usb_ftp ready'
     handler.passive_ports = passive
@@ -201,6 +233,7 @@ def main():
 
     def stop(*_):
         log('stopping')
+        os.sync()
         if ts.sock:
             for p in [port] + passive:
                 ts.unserve(p)
