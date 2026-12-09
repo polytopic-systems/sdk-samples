@@ -3,7 +3,28 @@ import tarfile
 import os
 import shutil
 
-TSVERSION = "1.106.4"
+TSVERSION = "1.106.4"  # used only when the latest version can't be looked up
+LATEST_URL = "https://pkgs.tailscale.com/stable/?mode=json"
+
+
+def latest_version():
+    """The newest stable Tailscale version, or None if pkgs.tailscale.com can't be reached."""
+    try:
+        response = requests.get(LATEST_URL, timeout=30)
+        if response.status_code == 200:
+            info = response.json()
+            return info.get("TarballsVersion") or info.get("Version")
+    except Exception as e:
+        print(f"Could not look up the latest Tailscale version: {e}")
+    return None
+
+
+def installed_version():
+    try:
+        with open('version.txt', 'r') as file:
+            return file.read().strip() or None
+    except FileNotFoundError:
+        return None
 
 def download(url, target_folder):
     try:
@@ -91,8 +112,13 @@ def main():
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument('archs', nargs='*')
-    parser.add_argument("-v", "--version", help="Tailscale version", default=TSVERSION)
+    parser.add_argument("-v", "--version", help="Tailscale version (default: latest stable)", default="latest")
+    parser.add_argument("--print-latest", action="store_true",
+                        help="print the latest stable version (or nothing if it can't be looked up) and exit")
     args = parser.parse_args()
+    if args.print_latest:
+        print(latest_version() or "")
+        return
     if not args.archs:
         archs = (
             'arm', 
@@ -103,6 +129,9 @@ def main():
     else:
         archs = args.archs
     tsversion = args.version
+    if tsversion == "latest":
+        # Newest stable; if that can't be looked up, keep what is installed, else the pinned fallback.
+        tsversion = latest_version() or installed_version() or TSVERSION
 
     if not check_version(tsversion):
 

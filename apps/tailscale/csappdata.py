@@ -16,7 +16,7 @@ class AppDataCSClient(EventingCSClient):
     def enable_encryption(self, encrypt_cert_name):
         encrypt_cert_uuid = self.find_cert_id_by_name(encrypt_cert_name)
         if not encrypt_cert_uuid:
-            self.log(f"Encryption requested but certificate '{encrypt_cert_name}' not found.")
+            # Plain (unencrypted) appdata needs no certificate; don't log this on every call.
             return
         cert, key = self.get_cert_and_private_key(uuid=encrypt_cert_uuid)
         self.eccappdata = ECCEncryptor(cert_pem=cert, private_key_pem=key)

@@ -85,10 +85,32 @@ fi
 
 prev_tskey="$tskey"
 
+# Log out only when the auth key or login server changes. Any other stop (reboot, update, settings change)
+# keeps the node, so the router stays the same machine in the tailnet with its approved routes and exit node.
+logout_on_exit=0
 exit_safely() {
-    ./${tsbinary} --socket ./tailscaled.sock logout 2>&1 | logerr
+    trap - SIGINT SIGTERM EXIT
+    if [ "$logout_on_exit" = "1" ]; then
+        ./${tsbinary} --socket ./tailscaled.sock logout 2>&1 | logerr
+    fi
     killall ${tsdbinary}
     exit 1
+}
+
+# Auto-update: once a day, restart if a newer stable Tailscale is out (or appdata tsversion changed);
+# the restart downloads it. Set appdata tsversion to pin a version.
+update_every=8640   # loops of 10 s = 24 h
+loops=0
+check_tsversion() {
+    want="$(cppython ./get_tskey.py tsversion)"
+    if [ -z "$want" ]; then
+        want="$(cppython ./download.py --print-latest 2>/dev/null | tail -n 1)"
+    fi
+    have="$(cat version.txt 2>/dev/null)"
+    if [ -n "$want" ] && [ "$want" != "$have" ]; then
+        logger -s -t tailscale -p 6 "Tailscale $want is available (running $have). Restarting to update..."
+        exit_safely
+    fi
 }
 
 check_tskey_change() {
@@ -110,6 +132,7 @@ check_tskey_change() {
 
     if [ "$tskey" != "$prev_tskey" ]; then
         logerr "tskey has changed. Exiting..."
+        logout_on_exit=1
         exit_safely
     fi
 
@@ -130,6 +153,7 @@ check_tskey_change() {
 
     if [ "$tsserver" != "$prev_tsserver" ]; then
         logerr "tsserver has changed. Exiting..."
+        logout_on_exit=1
         exit_safely
     fi
 }
@@ -155,4 +179,15 @@ logger -s -t tailscale -p 6 "tailscale should be up and running now"
 while true; do
     sleep 10
     check_tskey_change
+    loops=$((loops + 1))
+    pinned="$(cppython ./get_tskey.py tsversion)"
+    if [ "$pinned" != "$prev_pinned" ] && [ -n "${prev_pinned+x}" ]; then
+        logerr "tsversion has changed. Exiting..."
+        exit_safely
+    fi
+    prev_pinned="$pinned"
+    if [ $loops -ge $update_every ]; then
+        loops=0
+        check_tsversion
+    fi
 done
