@@ -17,6 +17,11 @@ if __name__ == "__main__":
             print(f"An error occurred: {e}", file=sys.stderr)
             exit(1)
 
+    elif command == "tsexitnode":
+        # Advertise this router as an exit node unless appdata tsexitnode is false/0/no/off.
+        value = (cs.get_appdata('tsexitnode') or 'true').strip().lower()
+        print('true' if value not in ('false', '0', 'no', 'off', '') else 'false')
+
     elif command == "tsroutes":
         lans = cs.get("/config/lan")
         networks = []
