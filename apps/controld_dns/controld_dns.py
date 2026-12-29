@@ -37,7 +37,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import cs  # noqa: E402
 
-VERSION = '0.1.3'
+VERSION = '0.1.4'
 BOOTSTRAP = ('76.76.2.22', '2606:1a40::22', '76.76.10.22')
 PLAIN = ['76.76.2.102', '76.76.10.102']   # used only if the router lists no DNS servers
 BYPASS = ('cradlepointecm.com', 'cradlepoint.com', 'tailscale.com', 'tailscale.io')
@@ -48,6 +48,7 @@ MAX_PENDING = 1000
 MAX_CLIENTS = 32
 SETTINGS_EVERY = 30
 STATUS_EVERY = 30
+SITES = ('www.google.com', 'www.wikipedia.org', 'www.apple.com', 'www.reddit.com', 'example.com')
 CHECK = '.check.controld-dns-app.com'    # names this app asks the router's DNS server for
 WANT = (ssl.SSLWantReadError, ssl.SSLWantWriteError)
 
@@ -515,17 +516,52 @@ class Service:
             log('with this app down, the DNS server on %s answers: %s in %d ms' % (
                 addr, result, (time.monotonic() - t0) * 1000))
 
-    def test_site(self, name, ip):
-        """Open the address Control D gave for a site and check the site's own certificate."""
+    def visit(self, server, name):
+        """Look a site up the way a LAN device does, open it, and check its own certificate."""
         t0 = time.monotonic()
+        ip = None
         try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.settimeout(3)
+                query = make_query(name)
+                for _ in range(3):
+                    sock.sendto(query, server)
+                    try:
+                        ip = first_address(sock.recv(4096))
+                        break
+                    except socket.timeout:
+                        pass
+            if not ip:
+                raise OSError('no address')
+            body = b''
             with socket.create_connection((ip, 443), 8) as raw, \
                     self.up.ctx.wrap_socket(raw, server_hostname=name) as sock:
-                sock.sendall(b'HEAD / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' % name.encode())
-                line = sock.recv(200).split(b'\r\n')[0].decode('latin-1')
+                sock.sendall(('GET / HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\n'
+                              'Accept: text/html\r\nConnection: close\r\n\r\n' % name).encode())
+                while len(body) < 65536:
+                    chunk = sock.recv(16384)
+                    if not chunk:
+                        break
+                    body += chunk
+                    if b'</title>' in body:
+                        break
         except (OSError, ValueError) as e:
-            line = 'FAILED: %s' % e
-        log('self-test: %s at %s: %s in %d ms' % (name, ip, line, (time.monotonic() - t0) * 1000))
+            log('visit %s at %s: FAILED: %s' % (name, ip, e))
+            return False
+        title = re.search(rb'<title[^>]*>([^<]{0,60})', body)
+        log('visit %s at %s: %s, "%s", %d ms' % (
+            name, ip, body.split(b'\r\n')[0].decode('latin-1')[:40],
+            title.group(1).decode('utf-8', 'replace').strip() if title else '',
+            (time.monotonic() - t0) * 1000))
+        return True
+
+    def visit_sites(self):
+        lans = [] if os.environ.get('CONTROLD_TEST') else lan_addresses()
+        server = (lans[0], 53) if lans else ('127.0.0.1', self.bound)
+        for _ in range(10):     # after a reboot the WAN may not be up yet
+            if any([self.visit(server, name) for name in SITES]):
+                return
+            time.sleep(20)
 
     def self_test(self, now):
         """One query of our own, so the log and status show whether Control D answers."""
@@ -535,10 +571,8 @@ class Service:
             how = 'over TLS' if self.stats['tls'] > before else 'only in plain DNS'
             log('self-test: %s (rcode %d)' % (
                 'no answer' if data[3] & 15 == 2 else 'Control D answered ' + how, data[3] & 15))
-            ip = first_address(data)
-            if ip:
-                threading.Thread(target=self.test_site, args=('www.google.com', ip), daemon=True).start()
-        self.ask(make_query('www.google.com'), reply, now)
+        self.ask(make_query('controld.com'), reply, now)
+        threading.Thread(target=self.visit_sites, daemon=True).start()
 
     def check_router(self):
         """Does the router's DNS server send queries here? Ask it for a name only we know."""

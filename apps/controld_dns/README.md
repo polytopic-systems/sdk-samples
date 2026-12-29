@@ -33,7 +33,7 @@ second dnsmasq on 127.0.0.1 that ignores them.
   works again. A query that finds a dead connection waits 2 seconds first.
 - If the app itself is down, dnsmasq moves to the normal servers only when a client repeats its query, so each lookup
   takes about 1 second more. `start.sh` restarts a crashed service after a second; an app update can take minutes.
-- At start the log shows whether the LANs' DNS works with the app down, and whether Control D and a site answer.
+- At start the log shows whether the LANs' DNS works with the app down, and opens five sites the way a LAN device would.
 - NetCloud and Tailscale names always use the router's own DNS servers. A Control D profile whose default rule is
   "redirect" answers every name with a proxy address, which could otherwise cut off management of the router.
 - State and counters: `status/controld_dns` (`tls`, `plain` = fallback, `bypass`, `failed`,
