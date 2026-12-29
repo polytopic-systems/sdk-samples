@@ -30,13 +30,14 @@ import socket
 import ssl
 import struct
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import cs  # noqa: E402
 
-VERSION = '0.1.0'
+VERSION = '0.1.3'
 BOOTSTRAP = ('76.76.2.22', '2606:1a40::22', '76.76.10.22')
 PLAIN = ['76.76.2.102', '76.76.10.102']   # used only if the router lists no DNS servers
 BYPASS = ('cradlepointecm.com', 'cradlepoint.com', 'tailscale.com', 'tailscale.io')
@@ -47,6 +48,7 @@ MAX_PENDING = 1000
 MAX_CLIENTS = 32
 SETTINGS_EVERY = 30
 STATUS_EVERY = 30
+CHECK = '.check.controld-dns-app.com'    # names this app asks the router's DNS server for
 WANT = (ssl.SSLWantReadError, ssl.SSLWantWriteError)
 
 try:
@@ -166,6 +168,29 @@ def question_name(data):
 
 def in_domains(name, domains):
     return any(name == d or name.endswith('.' + d) for d in domains)
+
+
+def first_address(data):
+    """The first IPv4 address in an answer, or None."""
+    try:
+        pos = question_end(data)
+        for _ in range(struct.unpack('!H', data[6:8])[0]):
+            pos = _skip_name(data, pos)
+            rtype, _cls, _ttl, rdlen = struct.unpack('!HHIH', data[pos:pos + 10])
+            pos += 10
+            if rtype == 1 and rdlen == 4:
+                return socket.inet_ntoa(data[pos:pos + 4])
+            pos += rdlen
+    except (IndexError, struct.error, OSError):
+        pass
+    return None
+
+
+def lan_addresses():
+    lans = cs.get('config/lan')
+    lans = lans.values() if isinstance(lans, dict) else lans or []
+    return [n['ip_address'] for n in lans
+            if isinstance(n, dict) and n.get('enabled', True) and n.get('ip_address')]
 
 
 def make_query(name):
@@ -390,7 +415,7 @@ class Service:
     def __init__(self):
         self.stats = collections.OrderedDict(
             version=VERSION, state='starting', id_from=None, port=None, tls=0, plain=0, bypass=0, failed=0,
-            connects=0, tls_ms=None, last_error=None)
+            connects=0, router_dns=None, tls_ms=None, last_error=None)
         self.settings = Settings()
         self.up = Upstream(self.stats)
         self.pending = {}
@@ -401,6 +426,10 @@ class Service:
         self.clients = {}
         self.said = None
         self.tested = None
+        self.check = self.check_name = None
+        self.check_seen = set()
+        self.dns_info = None
+        self.fallback_tested = bool(os.environ.get('CONTROLD_TEST'))
 
     # listening
 
@@ -457,11 +486,46 @@ class Service:
             if self.said:
                 self.stats['last_error'] = self.said = None
             if self.bound != s.port:
+                if not self.fallback_tested:
+                    self.fallback_tested = True
+                    self.test_fallback()
+                    now = time.monotonic()
                 self.listen(s.port)
             if self.tested != host:
                 self.tested = host
                 self.self_test(now)
         self.stats['id_from'], self.stats['port'] = s.source, self.bound
+
+    def test_fallback(self):
+        """Once, before listening: do the LANs' DNS servers still answer while this app is down?"""
+        for addr in lan_addresses():
+            t0 = time.monotonic()
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.settimeout(1)
+                # A name nobody has cached, so the server has to ask someone. Repeated like a real
+                # client would: dnsmasq moves on to its next server only when it is asked again.
+                query = make_query('t%08x.example.com' % random.getrandbits(32))
+                for tries in range(1, 5):
+                    try:
+                        sock.sendto(query, (addr, 53))
+                        result = 'rcode %d on try %d' % (sock.recv(4096)[3] & 15, tries)
+                        break
+                    except OSError as e:
+                        result = 'FAILED: %s' % e
+            log('with this app down, the DNS server on %s answers: %s in %d ms' % (
+                addr, result, (time.monotonic() - t0) * 1000))
+
+    def test_site(self, name, ip):
+        """Open the address Control D gave for a site and check the site's own certificate."""
+        t0 = time.monotonic()
+        try:
+            with socket.create_connection((ip, 443), 8) as raw, \
+                    self.up.ctx.wrap_socket(raw, server_hostname=name) as sock:
+                sock.sendall(b'HEAD / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' % name.encode())
+                line = sock.recv(200).split(b'\r\n')[0].decode('latin-1')
+        except (OSError, ValueError) as e:
+            line = 'FAILED: %s' % e
+        log('self-test: %s at %s: %s in %d ms' % (name, ip, line, (time.monotonic() - t0) * 1000))
 
     def self_test(self, now):
         """One query of our own, so the log and status show whether Control D answers."""
@@ -471,7 +535,74 @@ class Service:
             how = 'over TLS' if self.stats['tls'] > before else 'only in plain DNS'
             log('self-test: %s (rcode %d)' % (
                 'no answer' if data[3] & 15 == 2 else 'Control D answered ' + how, data[3] & 15))
-        self.ask(make_query('controld.com'), reply, now)
+            ip = first_address(data)
+            if ip:
+                threading.Thread(target=self.test_site, args=('www.google.com', ip), daemon=True).start()
+        self.ask(make_query('www.google.com'), reply, now)
+
+    def check_router(self):
+        """Does the router's DNS server send queries here? Ask it for a name only we know."""
+        if self.check:
+            # The router's own lookups use another server (127.0.0.1) that never comes here.
+            here = [a for a in self.check_addrs if a in self.check_seen]
+            state = 'uses this app' if len(here) == len(self.check_addrs) else \
+                'uses this app only on ' + ', '.join(here) if here else 'does not use this app'
+            if state != self.stats['router_dns']:
+                log("the LANs' DNS %s" % state)
+            self.stats['router_dns'] = state
+            self.check.close()
+            self.check = None
+        if not self.bound or os.environ.get('CONTROLD_TEST'):
+            return
+        self.check_addrs = lan_addresses()[:10]
+        self.check_name = '%08x' % random.getrandbits(32)
+        self.check_seen = set()
+        self.check = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.check.setblocking(False)
+        for i, addr in enumerate(self.check_addrs):
+            try:
+                self.check.sendto(make_query('n%d-%s%s' % (i, self.check_name, CHECK)), (addr, 53))
+            except OSError as e:
+                log('cannot ask the DNS server at %s: %s' % (addr, e))
+        self.log_dns_server()
+
+    def is_check(self, name):
+        m = re.match(r'^n(\d)-([0-9a-f]{8})' + re.escape(CHECK) + '$', name)
+        if m and m.group(2) == self.check_name and int(m.group(1)) < len(self.check_addrs):
+            self.check_seen.add(self.check_addrs[int(m.group(1))])
+        return bool(m)
+
+    def log_dns_server(self):
+        """Log how the router's dnsmasq picks its servers, when that changes."""
+        out = []
+        files = {'/etc/resolv.conf'}
+        for pid in os.listdir('/proc') if os.path.isdir('/proc') else []:
+            try:
+                with open('/proc/%s/cmdline' % pid, 'rb') as f:
+                    args = f.read().decode('utf-8', 'replace').split('\0')
+            except (OSError, ValueError):
+                continue
+            if 'dnsmasq' in os.path.basename(args[0]):
+                out.append('run: ' + ' '.join(args).strip()[:300])
+                for a in args:
+                    m = re.match(r'^(?:--conf-file=|-C|--resolv-file=|-r)?(/.+)$', a)
+                    if m:
+                        files.add(m.group(1))
+        for path in sorted(files):
+            try:
+                with open(path) as f:
+                    text = f.read(65536)
+            except (OSError, UnicodeDecodeError) as e:
+                out.append('%s: %s' % (path, e.__class__.__name__))
+                continue
+            keep = [x.strip() for x in text.splitlines()
+                    if re.match(r'^\s*(server|nameserver|resolv|no-resolv|strict|all-servers|conf-)', x)]
+            if keep:
+                out.append('%s: %s' % (path, ' | '.join(keep)[:400]))
+        if out != self.dns_info:
+            self.dns_info = out
+            for line in out:
+                log('router DNS server: ' + line)
 
     # queries
 
@@ -482,6 +613,9 @@ class Service:
             question_end(data)
             name = question_name(data)
         except (IndexError, struct.error):
+            return
+        if self.is_check(name):
+            reply(servfail(data)[:3] + b'\x83' + servfail(data)[4:])     # NXDOMAIN
             return
         if len(self.pending) >= MAX_PENDING:
             self.stats['failed'] += 1
@@ -600,8 +734,10 @@ class Service:
         while True:
             if now >= next_settings:
                 self.apply_settings(now)
+                now = time.monotonic()
                 next_settings = now + SETTINGS_EVERY
             if now >= next_status:
+                self.check_router()
                 self.report()
                 next_status = now + (1 if test else STATUS_EVERY)
             self.timers(now)

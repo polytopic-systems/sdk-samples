@@ -24,11 +24,18 @@ With no ID, the app does not listen and the router uses its normal DNS servers.
 Add two dnsmasq options under `config/dns/dnsmasq_options`: `server=127.0.0.1#5354` and `strict-order`. Keep normal
 DNS servers configured: they are the fallback. The app never changes the router's configuration.
 
+The options apply to the DNS server the LANs use. The router's own lookups (NetCloud, the console's `ping`) go to a
+second dnsmasq on 127.0.0.1 that ignores them.
+
 ## Good to know
 
 - If Control D can't be reached over TLS, queries go to the router's configured DNS servers in **plain DNS** until TLS
   works again. A query that finds a dead connection waits 2 seconds first.
+- If the app itself is down, dnsmasq moves to the normal servers only when a client repeats its query, so each lookup
+  takes about 1 second more. `start.sh` restarts a crashed service after a second; an app update can take minutes.
+- At start the log shows whether the LANs' DNS works with the app down, and whether Control D and a site answer.
 - NetCloud and Tailscale names always use the router's own DNS servers. A Control D profile whose default rule is
   "redirect" answers every name with a proxy address, which could otherwise cut off management of the router.
-- State and counters: `status/controld_dns` (`tls`, `plain` = fallback, `bypass`, `failed`, `last_error`).
+- State and counters: `status/controld_dns` (`tls`, `plain` = fallback, `bypass`, `failed`,
+  `router_dns` = whether the LANs' DNS comes here, `last_error`).
 - Control D's own `ctrld` was not used: it needs 30 MB or more of memory, too much for an S700.
