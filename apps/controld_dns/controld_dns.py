@@ -18,7 +18,9 @@ Settings (NCM: System > SDK Data, on the group or on one router):
   controld_bootstrap   Control D's addresses, IPv4 or IPv6, tried in order (default 76.76.2.22,
                        2606:1a40::22, 76.76.10.22)
   controld_port        local port (default 5354)
-With no ID set, the service does not listen and dnsmasq uses its other servers.
+The last good ID is kept in the app's folder and used if the setting disappears, because a NetCloud
+sync can drop SDK Data. Set controld_id to off to stop. With no ID at all, the service does not
+listen and dnsmasq uses its other servers.
 """
 import collections
 import errno
@@ -37,7 +39,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import cs  # noqa: E402
 
-VERSION = '0.1.4'
+VERSION = '0.1.5'
 BOOTSTRAP = ('76.76.2.22', '2606:1a40::22', '76.76.10.22')
 PLAIN = ['76.76.2.102', '76.76.10.102']   # used only if the router lists no DNS servers
 BYPASS = ('cradlepointecm.com', 'cradlepoint.com', 'tailscale.com', 'tailscale.io')
@@ -50,6 +52,7 @@ SETTINGS_EVERY = 30
 STATUS_EVERY = 30
 SITES = ('www.google.com', 'www.wikipedia.org', 'www.apple.com', 'www.reddit.com', 'example.com')
 CHECK = '.check.controld-dns-app.com'    # names this app asks the router's DNS server for
+SAVED = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'resolver_id')
 WANT = (ssl.SSLWantReadError, ssl.SSLWantWriteError)
 
 try:
@@ -85,8 +88,35 @@ def pick_id(items, name):
             found[str(item.get('name', '')).strip().lower()] = item.get('value')
     for key in ('controld_id:%s' % str(name or '').strip().lower(), 'controld_id'):
         if key in found:
-            return parse_id(found[key]), key
+            off = str(found[key] or '').strip().lower() == 'off'
+            return 'off' if off else parse_id(found[key]), key
     return None, None
+
+
+def remember(rid, source, path=None):
+    """Keep the last good ID in a file; hand it back when the setting is missing."""
+    path = path or SAVED
+    try:
+        with open(path) as f:
+            saved = parse_id(f.read())
+    except (OSError, ValueError):
+        saved = None
+    if source is None:
+        return (saved, 'saved copy') if saved else (None, None)
+    if rid in (None, saved):
+        return rid, source
+    try:
+        if rid == 'off':
+            if saved:
+                os.remove(path)
+            return None, source
+        with os.fdopen(os.open(path + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
+            f.write(rid)
+        os.replace(path + '.new', path)
+        log('saved a copy of the Resolver ID')
+    except OSError as e:
+        log('could not update the saved Resolver ID: %s' % e)
+    return (None if rid == 'off' else rid), source
 
 
 def parse_domains(value):
@@ -123,7 +153,7 @@ class Settings:
         items = cs.get('config/system/sdk/appdata')
         if not isinstance(items, list):
             return      # the config store did not answer: keep what we have
-        self.id, self.source = pick_id(items, cs.get('config/system/system_id'))
+        self.id, self.source = remember(*pick_id(items, cs.get('config/system/system_id')))
         port = [i.get('value') for i in items if i.get('name') == 'controld_port']
         try:
             self.port = int(port[-1]) if port else 5354
@@ -477,7 +507,7 @@ class Service:
             for q in self.pending.values():
                 q.sent = False
         if not s.id:
-            why = 'the Resolver ID in %s is not valid' % s.source if s.source else 'no controld_id set'
+            why = '%s is off or not a valid Resolver ID' % s.source if s.source else 'no controld_id set'
             if why != self.said:
                 log(why + '; not listening, so the router uses its other DNS servers')
                 self.said = why

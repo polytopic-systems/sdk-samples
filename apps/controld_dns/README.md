@@ -17,7 +17,10 @@ NCM: System > SDK Data, on the group or on one router. Changes are picked up wit
 | `controld_bypass` | More domains that never go to Control D, separated by commas. |
 | `controld_port` | Local port. Default 5354. |
 
-With no ID, the app does not listen and the router uses its normal DNS servers.
+The app keeps a copy of the last good Resolver ID in its own folder and uses it when the setting is missing
+(`id_from` = `saved copy`), because a NetCloud sync can drop SDK Data items. Reinstalling the app may lose the copy.
+Set `controld_id` to `off` to stop using Control D. With no ID at all, the app does not listen and the router uses its
+normal DNS servers.
 
 ## Pointing the router at it
 
